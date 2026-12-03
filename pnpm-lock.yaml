@@ -100,6 +100,12 @@ importers:
         specifier: ^10.8.0
         version: 10.8.0(supports-color@7.2.0)
 
+  packages/think-cache-global-config:
+    dependencies:
+      '@vercel/global-config':
+        specifier: ^1.5.1
+        version: 1.5.1
+
   packages/think-cache-memcache:
     dependencies:
       think-helper:
@@ -1830,6 +1836,12 @@ importers:
         version: 1.2.2
 
 packages:
+
+  '@vercel/global-config-fs@0.1.0':
+    resolution: {integrity: sha512-xxMUwf96H/qKTA4Az+uh3xlVWkwnN3z400P5gex0uUsU8pe99njopYVyKVoUTfu8gN9xbHqaigWaIBr1+lufMg==}
+
+  '@vercel/global-config@1.5.1':
+    resolution: {integrity: sha512-PUJaoyMGuSLdKnBgYIqeH1i6U3G+5noLvvJLqI8IPP5+P0b2Q5EcBBraFRh6ctNY/yTpb40klyLYyE3X0OPmKQ==}
 
   '@babel/code-frame@7.29.0':
     resolution: {integrity: sha512-9NhCeYjq9+3uxgdtp20LSiJXJvN0FeCtNGpJxuMFZ1Kv3cWUNb6DOhJwUvcVCzKGR66cw4njwM6hrJLqgOwbcw==}
@@ -8501,6 +8513,12 @@ packages:
     resolution: {integrity: sha512-C1x6lfvBICFTQIMgbt3JqMOno3VOtkWat/xEakLTOurskYIHPmzJrzd1e8BnmtdDVJlGuk5D+FxyCA8MPmkIyA==}
 
 snapshots:
+
+  '@vercel/global-config-fs@0.1.0': {}
+
+  '@vercel/global-config@1.5.1':
+    dependencies:
+      '@vercel/global-config-fs': 0.1.0
 
   '@babel/code-frame@7.29.0':
     dependencies:
