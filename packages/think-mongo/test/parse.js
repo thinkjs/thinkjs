@@ -1,6 +1,6 @@
 const {test} = require('node:test');
-const Parser = require('../src/parser');
-const {ObjectID} = require('mongodb');
+const Parser = require('../lib/parser');
+const {ObjectId} = require('mongodb');
 const parser = new Parser();
 
 test('parseField with array field', async t => {
@@ -28,10 +28,16 @@ test('parseOrder with array #2', async t => {
   t.assert.deepStrictEqual(ret, {id: -1, name: 1});
 });
 
-test('parseWhere with array', async t => {
-  const where = [{_id: new ObjectID()}];
-  const ret = parser.parseWhere(where);
-  t.assert.deepStrictEqual(!!ret, true);
+test('parseWhere converts hex IDs and keeps BSON IDs in nested arrays', t => {
+  const id = new ObjectId();
+  const ret = parser.parseWhere([
+    {_id: id.toHexString()},
+    {_id: id},
+    {_id: {$in: [id]}}
+  ]);
+  t.assert.deepStrictEqual(ret[0]._id, id);
+  t.assert.strictEqual(ret[1]._id, id);
+  t.assert.strictEqual(ret[2]._id.$in[0], id);
 });
 
 test('parseWhere with array 2', async t => {

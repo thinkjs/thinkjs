@@ -1,11 +1,17 @@
-const {test, afterEach} = require('node:test');
-const model = require('../src/model');
+/* global emit */
+const {randomUUID} = require('node:crypto');
+const {test, after, afterEach} = require('node:test');
+const model = require('../lib/model');
 
 const defaultTable = 'test';
 const defaultOptions = {
-  database: 'think_db',
+  ...(process.env.THINK_MONGO_TEST_URI
+    ? {uri: process.env.THINK_MONGO_TEST_URI}
+    : {database: 'think_db'}),
+  prefix: 'think_mongo_' + randomUUID() + '_',
   pagesize: 2
 };
+const noPageSizeOptions = {...defaultOptions, pagesize: null};
 
 const manyData = [
   {name: 'thinkjs', version: '3.0', age: 1},
@@ -21,6 +27,20 @@ afterEach(async _ => {
   const m = new model(defaultTable, defaultOptions);
   await m.delete();
   await m.table('think').delete();
+});
+
+after(async () => {
+  const socket = new model(defaultTable, defaultOptions).db().socket;
+  try {
+    await socket.autoRelease(async db => {
+      for (const name of [defaultTable, 'think', 'tempCollection']) {
+        await db.collection(defaultOptions.prefix + name).drop();
+      }
+    });
+  } finally {
+    await socket.close();
+    await new model(defaultTable, noPageSizeOptions).db().socket.close();
+  }
 });
 
 test('transaction', async t => {
@@ -41,7 +61,18 @@ test('model', async t => {
 test('add data', async t => {
   const m = new model(defaultTable, defaultOptions);
   const insertId = await m.add({name: 'thinkjs'});
-  t.assert.strictEqual(!!insertId, true);
+  const row = await m.where({_id: insertId}).find();
+  t.assert.ok(row._id instanceof model.ObjectID);
+  t.assert.strictEqual(row._id.toHexString(), insertId);
+});
+
+test('addMany returns ordered string IDs usable in a BSON membership filter', async t => {
+  const m = new model(defaultTable, defaultOptions);
+  const ids = await m.addMany([{name: 'one'}, {name: 'two'}]);
+  t.assert.strictEqual(ids.length, 2);
+  t.assert.deepStrictEqual(m.db().lastInsertId, ids);
+  const rows = await m.where({_id: {$in: ids.map(id => new model.ObjectID(id))}}).order('name').select();
+  t.assert.deepStrictEqual(rows.map(row => row._id.toHexString()), ids);
 });
 
 test('where', async t => {
@@ -141,8 +172,7 @@ test('page with array params', async t => {
 });
 
 test('page with no params', async t => {
-  const opt = Object.assign({}, defaultOptions, {pagesize: null});
-  const m = new model(defaultTable, opt);
+  const m = new model(defaultTable, noPageSizeOptions);
   await m.addMany(manyData);
   const ret = await m.page().select();
   t.assert.strictEqual(ret.length, manyData.length);
@@ -214,8 +244,38 @@ test('update with no-exist', async t => {
   const m = new model(defaultTable, defaultOptions);
   await m.addMany(manyData);
   const d = await m.where({name: 'kobe'}).find();
-  const ret = m.where({name: 'fake kobe'}).update({name: 'kobe bryant', _id: d._id}, true);
-  t.assert.strictEqual(!!ret, true);
+  const ret = await m.where({name: 'fake kobe'}).update({name: 'kobe bryant', _id: d._id}, true);
+  t.assert.strictEqual(ret, 0);
+});
+
+test('update and delete return affected counts and respect limit(1)', async t => {
+  const m = new model(defaultTable, defaultOptions);
+  await m.addMany([{n: 1}, {n: 1}, {n: 1}]);
+  t.assert.strictEqual(await m.update({n: 1}), 0);
+  t.assert.strictEqual(await m.limit(1).update({n: 2}), 1);
+  t.assert.strictEqual(await m.update({n: 2}), 2);
+  t.assert.strictEqual(await m.limit(1).delete(), 1);
+  t.assert.strictEqual(await m.delete(), 2);
+  t.assert.strictEqual(await m.delete(), 0);
+});
+
+test('count returns a scalar or raw groups for single and multiple keys', async t => {
+  const m = new model(defaultTable, defaultOptions);
+  t.assert.strictEqual(await m.count(), 0);
+  await m.addMany([
+    {url: '/a', status: 'active'},
+    {url: '/b', status: 'waiting'},
+    {url: '/a', status: 'active'},
+    {url: '/b', status: 'active'}
+  ]);
+  t.assert.strictEqual(await m.count(), 4);
+  const byUrl = await m.where({status: 'active'}).group(['url']).order('_id').count({raw: true});
+  t.assert.deepStrictEqual(byUrl, [{_id: '/a', total: 2}, {_id: '/b', total: 1}]);
+  const byStatus = await m.where({url: '/b'}).group(['url', 'status']).order('_id.status').count({raw: true});
+  t.assert.deepStrictEqual(byStatus, [
+    {_id: {url: '/b', status: 'active'}, total: 1},
+    {_id: {url: '/b', status: 'waiting'}, total: 1}
+  ]);
 });
 
 test('countSelect', async t => {
@@ -251,25 +311,31 @@ test('increment', async t => {
   const m = new model(defaultTable, defaultOptions);
   await m.addMany(manyData);
   const ret = await m.where({age: 1}).increment('age');
-  t.assert.deepStrictEqual(!!ret, true);
+  t.assert.strictEqual(ret, 1);
+  t.assert.strictEqual(await m.where({age: 2}).increment('age', 0), 2);
 });
 
 test('decrement', async t => {
   const m = new model(defaultTable, defaultOptions);
   await m.addMany(manyData);
   const ret = await m.where({age: 3}).decrement('age');
-  t.assert.deepStrictEqual(!!ret, true);
+  t.assert.strictEqual(ret, 1);
 });
 
 test('mapReduce', async t => {
   const m = new model(defaultTable, defaultOptions);
   await m.addMany(manyData);
-  // Map function
-  var map = function() { emit(this.age, 1) };
-  // Reduce function
-  var reduce = function(k, vals) { return 1 };
-  const ret = await m.mapReduce(map, reduce, {out: {replace: 'tempCollection'}});
-  t.assert.deepStrictEqual(!!ret, true);
+  function map() {
+    emit(this.age, 1);
+  }
+  function reduce(k, vals) {
+    return vals.length;
+  }
+  const name = defaultOptions.prefix + 'tempCollection';
+  const collection = await m.mapReduce(map, reduce, {out: {replace: name}});
+  t.assert.strictEqual(collection.collectionName, name);
+  const rows = await m.mapReduce(map, reduce, {out: {inline: 1}});
+  t.assert.strictEqual(rows.find(row => row._id === 28).value, 2);
 });
 
 test('getIndex', async t => {
@@ -309,6 +375,11 @@ test('aggregate', async t => {
   await m.addMany(manyData);
   const ret = await m.aggregate({$unwind: '$tags'});
   t.assert.deepStrictEqual(ret, []);
+  const rows = await m.aggregate([
+    {$match: {name: 'thinkjs'}},
+    {$group: {_id: '$name', total: {$sum: 1}}}
+  ], {allowDiskUse: true});
+  t.assert.deepStrictEqual(rows, [{_id: 'thinkjs', total: 3}]);
 });
 
 test('createIndex', async t => {

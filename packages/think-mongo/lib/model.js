@@ -1,7 +1,7 @@
 const Query = require('./query.js');
 const path = require('path');
 const helper = require('think-helper');
-const { ObjectID } = require('mongodb');
+const { ObjectId } = require('mongodb');
 
 const MODELS = Symbol('think-models');
 const DB = Symbol('think-model-db');
@@ -350,7 +350,7 @@ class Mongo {
     options = await this.beforeDelete(options);
     const data = await this.db().delete(options);
     await this.afterDelete(options);
-    return data.result.n || 0;
+    return data.deletedCount || 0;
   }
   /**
    * update data
@@ -371,7 +371,7 @@ class Mongo {
     }
     const result = await this.db().update(data, options);
     await this.afterUpdate(data, options);
-    return result.result.nModified || 0;
+    return result.modifiedCount || 0;
   }
   /**
    * update many data
@@ -465,7 +465,7 @@ class Mongo {
         [field]: step
       }
     }, options).then(data => {
-      return data.result.n;
+      return data.matchedCount || 0;
     });
   }
   /**
@@ -481,7 +481,7 @@ class Mongo {
         [field]: 0 - step
       }
     }, options).then(data => {
-      return data.result.n;
+      return data.matchedCount || 0;
     });
   }
   /**
@@ -528,14 +528,31 @@ class Mongo {
    * Examples: http://docs.mongodb.org/manual/tutorial/map-reduce-examples/
    * @param  {Function} map    []
    * @param  {Function} reduce []
-   * @param  {Object} out    []
+   * @param  {Object} options []
    * @return {Promise}        []
    */
-  mapReduce(map, reduce, out) {
+  mapReduce(map, reduce, options = {}) {
     const table = this.tableName;
-    return this.db().socket.autoRelease(connection => {
-      const collection = connection.collection(table);
-      return collection.mapReduce(map, reduce, out);
+    return this.db().socket.autoRelease(async connection => {
+      // The driver removed Collection.mapReduce. Preserve its inline and collection results.
+      const {session, readPreference, verbose, ...params} = options;
+      const data = await connection.command({
+        mapReduce: table,
+        ...params,
+        map: map.toString(),
+        reduce: reduce.toString()
+      }, {session, readPreference, serializeFunctions: true});
+      const stats = {};
+      if (data.timeMillis != null) stats.processtime = data.timeMillis;
+      if (data.counts) stats.counts = data.counts;
+      if (data.timing) stats.timing = data.timing;
+      if (data.results) {
+        return verbose ? {results: data.results, stats} : data.results;
+      }
+      const collection = typeof data.result === 'string'
+        ? connection.collection(data.result)
+        : connection.client.db(data.result.db).collection(data.result.collection);
+      return verbose ? {collection, stats} : collection;
     });
   }
   /**
@@ -581,6 +598,6 @@ class Mongo {
   }
 };
 
-Mongo.ObjectID = ObjectID;
+Mongo.ObjectID = ObjectId;
 
 module.exports = Mongo;
