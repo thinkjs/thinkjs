@@ -1,3 +1,4 @@
+const transaction = require('./transaction.js');
 const Query = require('./query.js');
 const path = require('path');
 const helper = require('think-helper');
@@ -265,6 +266,8 @@ class Mongo {
   parseOptions(options) {
     options = Object.assign({}, this.options, options);
     this.options = {};
+    const session = transaction.getSession(this);
+    if (session) options.session ??= session;
     if (!options.table) {
       options.table = this.tableName;
     }
@@ -381,6 +384,15 @@ class Mongo {
   async updateMany(dataList, options) {
     if (!helper.isArray(dataList)) {
       return Promise.reject(new Error('dataList must be an array'));
+    }
+    // The driver does not support parallel operations in one transaction.
+    const session = options?.session || this.options.session || transaction.getSession(this);
+    if (session) {
+      let count = 0;
+      for (const data of dataList) {
+        count += await this.update(data, {...options, session}, options === true);
+      }
+      return count;
     }
     const promises = dataList.map(data => {
       return this.update(data, options);
@@ -521,6 +533,8 @@ class Mongo {
    * @return {}         []
    */
   aggregate(pipeline, options) {
+    const session = transaction.getSession(this);
+    if (session) options = {session, ...options};
     return this.db().aggregate(this.tableName, pipeline, options);
   }
   /**
@@ -576,25 +590,7 @@ class Mongo {
   }
 
   async transaction(fn, transactionOptions = {}) {
-    const connect = this.db().socket;
-    const client = await connect.getConnection();
-    const session = this.options.session || client.startSession();
-    try {
-      session.startTransaction(transactionOptions);
-      this.options.session = session;
-      // fn 中的其他表操作需要手动增加 options.session 赋值
-      // const UserModel = this.mongo('user');
-      // UserModel.options.session = session;
-      await fn(session, client);
-      await session.commitTransaction();
-    } catch (err) {
-      await session.abortTransaction();
-      throw err;
-    } finally {
-      await session.endSession();
-      this.options.session = null;
-      await connect.release(client);
-    }
+    return transaction.run(this, fn, transactionOptions);
   }
 };
 

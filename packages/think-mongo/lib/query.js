@@ -1,5 +1,6 @@
 const helper = require('think-helper');
 const Socket = require('./socket.js');
+const transaction = require('./transaction.js');
 const Parser = require('./parser.js');
 
 const SOCKET = Symbol('think-mongo-socket');
@@ -14,7 +15,10 @@ module.exports = class Query {
    * get socket instance
    */
   get socket() {
-    if (this[SOCKET]) return this[SOCKET];
+    const pinned = transaction.getSocket(this.config);
+    if (pinned) return pinned;
+    // Rejoin the shared cache when a previously evicted client has closed.
+    if (this[SOCKET]?.pending) return this[SOCKET];
     this[SOCKET] = Socket.getInstance(this.config);
     return this[SOCKET];
   }

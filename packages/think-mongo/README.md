@@ -47,6 +47,16 @@ A scalar port applies to all hosts. A port array supplies one port per host and 
 - Legacy fields accept percent-encoded usernames, passwords and database names. To represent a literal percent sign in an escape sequence, encode it as `%25`.
 - The model API retains `ObjectID` and returns affected row counts. Direct users of `getConnection()` receive a shared MongoClient. Use `close()` when shutting down.
 
+## Long-running applications
+
+Models with the same configuration share one MongoClient per process. The driver maintains a separate pool for each server in the topology. Size `maxPoolSize` for each server and account for the number of worker processes. Monitoring connections are additional. The old `connectionLimit` capped the number of clients in the outer pool, so the same value can have a different effect on concurrency.
+
+`acquireTimeoutMillis` now sets `waitQueueTimeoutMS` unless the latter is explicitly configured. It limits the wait for an available socket in the driver's pool. Server selection and initial connection have separate timeouts.
+
+The instance cache holds up to ten configurations. On eviction or shutdown, the adapter waits for active model operations and transactions before closing the client. Stop accepting new work before calling `close()`. Callers using a raw client are responsible for finishing that work first.
+
+Sequential reads and writes on the model that starts a transaction use the same session until the callback completes. Pass the session explicitly to operations on other models. Use separate model instances for independent query builders.
+
 ## Tests
 
 Run `pnpm --filter think-mongo test` against a local MongoDB replica set. The default database is `think_db` on port 27017. Set `THINK_MONGO_TEST_URI` to use a different test database. Run `node --test test/socket.js test/parse.js` inside this package for the offline checks.

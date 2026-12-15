@@ -152,3 +152,25 @@ test('shares one pending attempt and closes failed clients before allowing retri
   assert.notEqual(await socket.getConnection(), client);
   await socket.close();
 });
+
+test('cache eviction waits for active operations and closes the client once', async t => {
+  mockConnect(t);
+  const socket = Socket.getInstance({database: 'tenant0'});
+  const client = await socket.getConnection();
+  const close = t.mock.method(client, 'close');
+  const resume = Promise.withResolvers();
+  const operation = socket.autoRelease(async () => {
+    await resume.promise;
+    throw new Error('operation failed');
+  });
+  for (let i = 1; i <= 10; i++) {
+    Socket.getInstance({database: 'tenant' + i});
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(close.mock.callCount(), 0);
+  const closing = socket.close();
+  resume.resolve();
+  await assert.rejects(operation, /operation failed/);
+  await closing;
+  assert.equal(close.mock.callCount(), 1);
+});

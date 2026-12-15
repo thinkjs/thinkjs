@@ -5,6 +5,7 @@ const connectionSettings = require('./connection.js');
 class MongoSocket {
   constructor(config) {
     this.config = config;
+    this.operations = new Set();
   }
 
   // One MongoClient owns the pool for this adapter configuration. Concurrent
@@ -36,22 +37,33 @@ class MongoSocket {
     }
   }
 
-  // Kept for transactions and callers using the old checkout API. The driver
+  // Kept for callers using the old checkout API. The driver
   // now checks individual connections in and out for each operation.
   release() {
     return Promise.resolve();
   }
 
-  async autoRelease(fn) {
-    const client = await this.getConnection();
-    return fn(client.db(this.database));
+  withClient(fn) {
+    const operation = this.getConnection().then(fn);
+    this.operations.add(operation);
+    return operation.finally(() => this.operations.delete(operation));
+  }
+
+  autoRelease(fn) {
+    return this.withClient(client => fn(client.db(this.database)));
   }
 
   async close(connection) {
     const pending = this.pending;
     if (!pending) return;
     const client = await pending.catch(() => undefined);
-    if (!client || pending !== this.pending || (connection && connection !== client)) return;
+    if (!client || (connection && connection !== client)) return;
+    // think-instance may evict a configuration while a transaction is still
+    // using its session. Keep the client available through commit or rollback.
+    while (pending === this.pending && this.operations.size) {
+      await Promise.allSettled(this.operations);
+    }
+    if (pending !== this.pending) return;
     this.pending = undefined;
     await client.close();
   }

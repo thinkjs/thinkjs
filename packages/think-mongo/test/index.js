@@ -416,6 +416,88 @@ test('transaction #3', async t => {
   t.assert.strictEqual(ret.length, 0);
 });
 
+test('a rollback covers successive operations on the same model', async t => {
+  const m = new model(defaultTable, defaultOptions);
+  const failure = new Error('rollback');
+  await t.assert.rejects(m.transaction(async () => {
+    await m.add({name: 'first'});
+    await m.add({name: 'second'});
+    t.assert.strictEqual(await m.count(), 2);
+    t.assert.deepStrictEqual(await m.aggregate([{$count: 'total'}]), [{total: 2}]);
+    throw failure;
+  }), error => error === failure);
+  t.assert.strictEqual(await m.count(), 0);
+});
+
+test('batch updates are sequential in a transaction and deferred work leaves the session', async t => {
+  const m = new model(defaultTable, defaultOptions);
+  const ids = await m.addMany([{name: 'first'}, {name: 'second'}]);
+  const resume = Promise.withResolvers();
+  let deferred;
+  let busy = false;
+  m.beforeUpdate = async data => {
+    t.assert.strictEqual(busy, false);
+    busy = true;
+    await new Promise(resolve => setImmediate(resolve));
+    busy = false;
+    return data;
+  };
+  await m.transaction(async () => {
+    const count = await m.updateMany(ids.map(_id => ({_id, name: 'updated'})));
+    t.assert.strictEqual(count, 2);
+    deferred = resume.promise.then(() => m.where({name: 'updated'}).count());
+  });
+  resume.resolve();
+  t.assert.strictEqual(await deferred, 2);
+});
+
+test('concurrent transactions on the same model use separate sessions', async t => {
+  const m = new model(defaultTable, defaultOptions);
+  const failure = new Error('rollback');
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const rollback = t.assert.rejects(m.transaction(async () => {
+    entered.resolve();
+    await resume.promise;
+    await m.add({name: 'aborted'});
+    throw failure;
+  }), error => error === failure);
+  await Promise.race([entered.promise, rollback]);
+  try {
+    await m.transaction(async () => {
+      await m.add({name: 'committed'});
+    });
+  } finally {
+    resume.resolve();
+    await rollback;
+  }
+  const rows = await m.select();
+  t.assert.deepStrictEqual(rows.map(row => row.name), ['committed']);
+});
+
+test('cache eviction lets the transaction commit before closing its client', async t => {
+  const m = new model(defaultTable, defaultOptions);
+  const socket = m.db().socket;
+  await m.transaction(async session => {
+    await m.add({name: 'first'});
+    // Ten other configurations evict the original think-instance entry.
+    for (let i = 1; i <= 10; i++) {
+      const tenant = new model(defaultTable, {...defaultOptions, prefix: 'tenant' + i});
+      t.assert.notStrictEqual(tenant.db().socket, socket);
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    t.assert.strictEqual(session.hasEnded, false);
+    const related = m.mongo('think');
+    await related.add({name: 'related'}, {session});
+    await m.add({name: 'second'});
+  });
+  await socket.close();
+  t.assert.notStrictEqual(m.db().socket, socket);
+  t.assert.strictEqual(m.db().socket, new model(defaultTable, defaultOptions).db().socket);
+  t.assert.strictEqual(await m.count(), 2);
+  t.assert.strictEqual(await m.mongo('think').count(), 1);
+});
+
 test('transaction failed with multi connection', async t => {
   const m = new model(defaultTable, defaultOptions);
   const n = new model(defaultTable, defaultOptions);
