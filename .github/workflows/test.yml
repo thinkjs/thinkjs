@@ -51,6 +51,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Test MongoDB connection settings and query parsing
+        run: node --test packages/think-mongo/test/socket.js packages/think-mongo/test/parse.js
+
       # The SQLite v3 adapter requires Node 24.15+, while other packages still test on Node 22.
       - name: Run tests on Node 22
         if: matrix.node-version == '22.x'

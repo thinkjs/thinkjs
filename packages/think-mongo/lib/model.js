@@ -1,7 +1,8 @@
+const transaction = require('./transaction.js');
 const Query = require('./query.js');
 const path = require('path');
 const helper = require('think-helper');
-const { ObjectID } = require('mongodb');
+const { ObjectId } = require('mongodb');
 
 const MODELS = Symbol('think-models');
 const DB = Symbol('think-model-db');
@@ -265,6 +266,8 @@ class Mongo {
   parseOptions(options) {
     options = Object.assign({}, this.options, options);
     this.options = {};
+    const session = transaction.getSession(this);
+    if (session) options.session ??= session;
     if (!options.table) {
       options.table = this.tableName;
     }
@@ -350,7 +353,7 @@ class Mongo {
     options = await this.beforeDelete(options);
     const data = await this.db().delete(options);
     await this.afterDelete(options);
-    return data.result.n || 0;
+    return data.deletedCount || 0;
   }
   /**
    * update data
@@ -371,7 +374,7 @@ class Mongo {
     }
     const result = await this.db().update(data, options);
     await this.afterUpdate(data, options);
-    return result.result.nModified || 0;
+    return result.modifiedCount || 0;
   }
   /**
    * update many data
@@ -381,6 +384,15 @@ class Mongo {
   async updateMany(dataList, options) {
     if (!helper.isArray(dataList)) {
       return Promise.reject(new Error('dataList must be an array'));
+    }
+    // The driver does not support parallel operations in one transaction.
+    const session = options?.session || this.options.session || transaction.getSession(this);
+    if (session) {
+      let count = 0;
+      for (const data of dataList) {
+        count += await this.update(data, {...options, session}, options === true);
+      }
+      return count;
     }
     const promises = dataList.map(data => {
       return this.update(data, options);
@@ -465,7 +477,7 @@ class Mongo {
         [field]: step
       }
     }, options).then(data => {
-      return data.result.n;
+      return data.matchedCount || 0;
     });
   }
   /**
@@ -481,7 +493,7 @@ class Mongo {
         [field]: 0 - step
       }
     }, options).then(data => {
-      return data.result.n;
+      return data.matchedCount || 0;
     });
   }
   /**
@@ -521,6 +533,8 @@ class Mongo {
    * @return {}         []
    */
   aggregate(pipeline, options) {
+    const session = transaction.getSession(this);
+    if (session) options = {session, ...options};
     return this.db().aggregate(this.tableName, pipeline, options);
   }
   /**
@@ -528,14 +542,31 @@ class Mongo {
    * Examples: http://docs.mongodb.org/manual/tutorial/map-reduce-examples/
    * @param  {Function} map    []
    * @param  {Function} reduce []
-   * @param  {Object} out    []
+   * @param  {Object} options []
    * @return {Promise}        []
    */
-  mapReduce(map, reduce, out) {
+  mapReduce(map, reduce, options = {}) {
     const table = this.tableName;
-    return this.db().socket.autoRelease(connection => {
-      const collection = connection.collection(table);
-      return collection.mapReduce(map, reduce, out);
+    return this.db().socket.autoRelease(async connection => {
+      // The driver removed Collection.mapReduce. Preserve its inline and collection results.
+      const {session, readPreference, verbose, ...params} = options;
+      const data = await connection.command({
+        mapReduce: table,
+        ...params,
+        map: map.toString(),
+        reduce: reduce.toString()
+      }, {session, readPreference, serializeFunctions: true});
+      const stats = {};
+      if (data.timeMillis != null) stats.processtime = data.timeMillis;
+      if (data.counts) stats.counts = data.counts;
+      if (data.timing) stats.timing = data.timing;
+      if (data.results) {
+        return verbose ? {results: data.results, stats} : data.results;
+      }
+      const collection = typeof data.result === 'string'
+        ? connection.collection(data.result)
+        : connection.client.db(data.result.db).collection(data.result.collection);
+      return verbose ? {collection, stats} : collection;
     });
   }
   /**
@@ -559,28 +590,10 @@ class Mongo {
   }
 
   async transaction(fn, transactionOptions = {}) {
-    const connect = this.db().socket;
-    const client = await connect.getConnection();
-    const session = this.options.session || client.startSession();
-    try {
-      session.startTransaction(transactionOptions);
-      this.options.session = session;
-      // fn 中的其他表操作需要手动增加 options.session 赋值
-      // const UserModel = this.mongo('user');
-      // UserModel.options.session = session;
-      await fn(session, client);
-      await session.commitTransaction();
-    } catch (err) {
-      await session.abortTransaction();
-      throw err;
-    } finally {
-      await session.endSession();
-      this.options.session = null;
-      await connect.release(client);
-    }
+    return transaction.run(this, fn, transactionOptions);
   }
 };
 
-Mongo.ObjectID = ObjectID;
+Mongo.ObjectID = ObjectId;
 
 module.exports = Mongo;

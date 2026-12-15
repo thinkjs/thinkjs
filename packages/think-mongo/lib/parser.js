@@ -1,5 +1,5 @@
 const helper = require('think-helper');
-const {ObjectID} = require('mongodb');
+const {ObjectId} = require('mongodb');
 
 const comparison = {
   'EQ': '$eq',
@@ -125,6 +125,7 @@ module.exports = class Parser {
    * @return {Object}       []
    */
   parseWhere(where) {
+    if (where instanceof ObjectId) return where;
     if (helper.isArray(where)) {
       return where.map(item => {
         return this.parseWhere(item);
@@ -135,12 +136,8 @@ module.exports = class Parser {
       const result = {};
       for (let key in where) {
         let value = where[key];
-        if (value instanceof ObjectID) {
-          result[key] = value;
-          continue;
-        }
         if (key === '_id' && helper.isString(value) && isMongoId(value)) {
-          result[key] = ObjectID(value);
+          result[key] = new ObjectId(value);
           continue;
         }
         key = this.comparison[key] || key;

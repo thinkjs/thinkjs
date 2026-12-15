@@ -1,16 +1,13 @@
 {
   "name": "think-mongo",
-  "version": "2.2.1",
-  "description": "Mongo adaper",
+  "version": "3.0.0",
+  "description": "MongoDB adapter for ThinkJS",
   "scripts": {
-    "watch": "babel ./src --out-dir ./lib --watch",
-    "compile": "babel ./src --out-dir ./lib",
     "test": "pnpm run lint && pnpm run test-cov",
-    "test-cov": "node --test --test-concurrency=1 --experimental-test-coverage test/index.js test/parse.js test/socket.js",
-    "lint": "eslint ./src",
-    "lint-fix": "eslint --fix ./src",
-    "prepublish": "pnpm test && pnpm run compile",
-    "coverage": "node --test --test-concurrency=1 --experimental-test-coverage test/index.js test/parse.js test/socket.js"
+    "test-cov": "node --test --test-concurrency=1 --experimental-test-coverage test/*.js",
+    "lint": "eslint ./lib index.js",
+    "lint-fix": "eslint --fix ./lib index.js",
+    "coverage": "pnpm run test-cov"
   },
   "repository": {
     "type": "git",
@@ -20,33 +17,24 @@
   "keywords": [
     "thinkjs",
     "orm",
-    "mysql",
+    "mongodb",
     "adapter",
     "model"
   ],
   "author": "lizheming",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/thinkjs/think-mongo/issues"
+    "url": "https://github.com/thinkjs/thinkjs/issues"
   },
-  "homepage": "https://github.com/thinkjs/think-mongo#readme",
+  "homepage": "https://github.com/thinkjs/thinkjs/tree/master/packages/think-mongo#readme",
   "dependencies": {
-    "generic-pool": "^3.1.7",
-    "mongodb": "^3.5.9",
+    "mongodb": "^7.10.0",
+    "mongodb-connection-string-url": "^7.0.3",
     "think-helper": "^1.1.3",
     "think-instance": "^1.0.2"
   },
   "devDependencies": {
-    "babel-cli": "^6.24.1",
-    "babel-core": "^6.24.1",
-    "babel-preset-think-node": "^1.0.2",
-    "eslint": "^10.8.0",
-    "muk": "^0.5.3"
-  },
-  "babel": {
-    "presets": [
-      "think-node"
-    ]
+    "eslint": "^10.8.0"
   },
   "engines": {
     "node": ">=20.19.0"

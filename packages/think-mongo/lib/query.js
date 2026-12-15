@@ -1,5 +1,6 @@
 const helper = require('think-helper');
 const Socket = require('./socket.js');
+const transaction = require('./transaction.js');
 const Parser = require('./parser.js');
 
 const SOCKET = Symbol('think-mongo-socket');
@@ -14,7 +15,10 @@ module.exports = class Query {
    * get socket instance
    */
   get socket() {
-    if (this[SOCKET]) return this[SOCKET];
+    const pinned = transaction.getSocket(this.config);
+    if (pinned) return pinned;
+    // Rejoin the shared cache when a previously evicted client has closed.
+    if (this[SOCKET]?.pending) return this[SOCKET];
     this[SOCKET] = Socket.getInstance(this.config);
     return this[SOCKET];
   }
@@ -34,8 +38,8 @@ module.exports = class Query {
   add(data, options) {
     return this.socket.autoRelease(async connection => {
       const collection = connection.collection(options.table);
-      await collection.insertOne(data, options);
-      this.lastInsertId = data._id.toString();
+      const {insertedId} = await collection.insertOne(data, options);
+      this.lastInsertId = insertedId.toString();
       return this.lastInsertId;
     });
   }
@@ -47,11 +51,8 @@ module.exports = class Query {
   addMany(dataList, options) {
     return this.socket.autoRelease(async connection => {
       const collection = connection.collection(options.table);
-      await collection.insertMany(dataList, options);
-      const insertedIds = dataList.map(item => {
-        return item._id.toString();
-      });
-      this.lastInsertId = insertedIds;
+      const {insertedIds} = await collection.insertMany(dataList, options);
+      this.lastInsertId = dataList.map((item, index) => insertedIds[index].toString());
       return this.lastInsertId;
     });
   }
@@ -105,9 +106,9 @@ module.exports = class Query {
     return this.socket.autoRelease(connection => {
       let collection = connection.collection(options.table);
       if (distinct) {
-        return collection.distinct(distinct, where);
+        return collection.distinct(distinct, where, {session: options.session});
       }
-      collection = collection.find(where).project(field);
+      collection = collection.find(where, {session: options.session}).project(field);
       collection = this.limit(collection, options.limit);
       collection = collection.sort(order);
       return collection.toArray();
@@ -124,16 +125,6 @@ module.exports = class Query {
 
     return this.socket.autoRelease(connection => {
       const collection = connection.collection(options.table);
-      // updates multiple documents that meet the query criteria.
-      // default only updates one document
-      if (limit[1] !== 1) {
-        options.multi = true;
-      }
-      // If set to true, creates a new document when no document matches the query criteria.
-      // The default value is false, which does not insert a new document when no match is found.
-      if (!options.upsert) {
-        options.upsert = false;
-      }
       // add $set for data
       let flag = true;
       for (const key in data) {
@@ -145,9 +136,9 @@ module.exports = class Query {
       if (!flag) {
         data = {$set: data};
       }
-      // update operator
-      // http://docs.mongodb.org/manual/reference/operator/update/#id1
-      return collection.updateMany(where, data, options);
+      return limit[1] === 1
+        ? collection.updateOne(where, data, options)
+        : collection.updateMany(where, data, options);
     });
   }
   /**
@@ -158,24 +149,19 @@ module.exports = class Query {
     const where = this.parser.parseWhere(options.where);
     const limit = this.parser.parseLimit(options.limit);
 
-    // delete one row
-    const removeOpt = {
-      session: options.session
-    };
-    if (limit[1] === 1) {
-      removeOpt.justOne = true;
-    }
-
     return this.socket.autoRelease(connection => {
       const collection = connection.collection(options.table);
-      return collection.deleteMany(where, removeOpt);
+      const removeOpt = {session: options.session};
+      return limit[1] === 1
+        ? collection.deleteOne(where, removeOpt)
+        : collection.deleteMany(where, removeOpt);
     });
   }
   /**
    * get data count
    * @param {Object} options
    */
-  count(options) {
+  async count(options) {
     const where = this.parser.parseWhere(options.where);
     const aggregate = [];
     if (!helper.isEmpty(where)) {
@@ -191,23 +177,14 @@ module.exports = class Query {
       aggregate.push({$sort: order});
     }
 
-    return this.socket.autoRelease(connection => {
-      const collection = connection.collection(options.table);
-      // make aggregate method to be a promise
-      const fn = helper.promisify(collection.aggregate, collection);
-      return fn(aggregate).then(cursor => {
-        const toArray = helper.promisify(cursor.toArray, cursor);
-        return toArray();
-      }).then(data => {
-        return options.raw ? data : ((data[0] && data[0].total) || 0);
-      });
-    });
+    const data = await this.aggregate(options.table, aggregate, {session: options.session});
+    return options.raw ? data : ((data[0] && data[0].total) || 0);
   }
   /**
    * get data sum
    * @param {Object} options
    */
-  sum(options) {
+  async sum(options) {
     const where = this.parser.parseWhere(options.where);
     const group = this.group(options.group);
     group.total = {$sum: `$${options.field}`};
@@ -220,27 +197,11 @@ module.exports = class Query {
     if (!helper.isEmpty(order)) {
       aggregate.push({$sort: order});
     }
-    return this.socket.autoRelease(connection => {
-      const collection = connection.collection(options.table);
-      // make aggregate method to be a promise
-      const fn = helper.promisify(collection.aggregate, collection);
-      return fn(aggregate).then(cursor => {
-        const toArray = helper.promisify(cursor.toArray, cursor);
-        return toArray();
-      }).then(data => {
-        if (group._id) {
-          const ret = [];
-          data.forEach(item => {
-            ret.push({
-              group: item._id,
-              total: item.total
-            });
-          });
-          return ret;
-        }
-        return options.raw ? data : ((data[0] && data[0].total) || 0);
-      });
-    });
+    const data = await this.aggregate(options.table, aggregate, {session: options.session});
+    if (group._id) {
+      return data.map(item => ({group: item._id, total: item.total}));
+    }
+    return options.raw ? data : ((data[0] && data[0].total) || 0);
   }
   /**
    * create collection indexes
@@ -276,12 +237,8 @@ module.exports = class Query {
   aggregate(table, pipeline, options) {
     return this.socket.autoRelease(connection => {
       const collection = connection.collection(table);
-      const fn = helper.promisify(collection.aggregate, collection);
-      const curPromise = options ? fn(pipeline, options) : fn(pipeline);
-      return curPromise.then(cursor => {
-        const toArray = helper.promisify(cursor.toArray, cursor);
-        return toArray();
-      });
+      const stages = Array.isArray(pipeline) ? pipeline : [pipeline];
+      return collection.aggregate(stages, options).toArray();
     });
   }
 };
