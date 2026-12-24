@@ -1,0 +1,15 @@
+{
+  "name": "think-cache-global-config",
+  "version": "0.1.0",
+  "description": "Vercel Global Config adapter for think-cache",
+  "main": "index.js",
+  "scripts": {"test": "node --test test/index.js"},
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thinkjs/thinkjs.git",
+    "directory": "packages/think-cache-global-config"
+  },
+  "license": "MIT",
+  "engines": {"node": ">=20"},
+  "dependencies": {"@vercel/global-config": "^1.5.1"}
+}
