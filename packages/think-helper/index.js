@@ -302,6 +302,7 @@ exports.parseAdapterConfig = (config = {}, ...extConfig) => {
     // {type: 'xxx', handle: 'www'}
     if (item.handle) {
       const type = item.type;
+      item = exports.extend({}, item);
       delete item.type;
       item = { type, [type]: item };
     }

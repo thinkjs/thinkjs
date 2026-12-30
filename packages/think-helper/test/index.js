@@ -453,6 +453,21 @@ test('parseAdapterConfig 2', t => {
   t.assert.deepStrictEqual(parseAdapterConfig(config, extConfig2).type, 'ejs');
 });
 
+test('parseAdapterConfig keeps the selected adapter when reusing an override', t => {
+  const config = {
+    type: 'nunjucks',
+    nunjucks: {extname: '.njk'},
+    ejs: {extname: '.ejs'}
+  };
+  const override = {type: 'ejs', handle: 'ejs'};
+  const first = parseAdapterConfig(config, override);
+  const second = parseAdapterConfig(config, override);
+  t.assert.strictEqual(first.handle, 'ejs');
+  t.assert.strictEqual(first.extname, '.ejs');
+  t.assert.deepStrictEqual(second, first);
+  t.assert.strictEqual(override.type, 'ejs');
+});
+
 test('parseAdapterConfig 3', t => {
   const config = {
     type: 'nunjucks',
