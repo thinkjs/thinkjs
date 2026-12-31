@@ -642,6 +642,11 @@ module.exports = class Model {
     if (!helper.isNumber(count)) {
       this.options = options;
       count = await this.count(`${this[QUOTE_FIELD](table)}.${this.pk}`);
+      // Drivers may return COUNT as text to avoid losing precision.
+      if (helper.isString(count) && /^\d+$/.test(count)) {
+        const value = Number(count);
+        if (Number.isSafeInteger(value)) count = value;
+      }
     }
 
     options.limit = options.limit || [0, this.config.pagesize || 10];
