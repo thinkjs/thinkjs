@@ -680,6 +680,11 @@ module.exports = class Model {
       if (!helper.isNumber(count)) {
         _this11.options = options;
         count = yield _this11.count(`${_this11[QUOTE_FIELD](table)}.${_this11.pk}`);
+        // Drivers may return COUNT as text to avoid losing precision.
+        if (helper.isString(count) && /^\d+$/.test(count)) {
+          const value = Number(count);
+          if (Number.isSafeInteger(value)) count = value;
+        }
       }
 
       options.limit = options.limit || [0, _this11.config.pagesize || 10];

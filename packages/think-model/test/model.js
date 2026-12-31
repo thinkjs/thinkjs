@@ -549,7 +549,17 @@ test('model select data', async t => {
 
 test.todo('selectAdd');
 
-test.todo('countSelect');
+for (const [count, expected] of [['11', 11], ['0', 0], ['9007199254740993', '9007199254740993']]) {
+  test(`countSelect with a string count of ${count}`, async t => {
+    const model = new Model('post', {handle});
+    model.count = () => count;
+    model.select = () => [{id: 1}];
+
+    const result = await model.countSelect();
+    t.assert.strictEqual(result.count, expected);
+    t.assert.deepStrictEqual(result.data, expected ? [{id: 1}] : []);
+  });
+}
 
 test('model get field normal', async t => {
   t.plan(2);
